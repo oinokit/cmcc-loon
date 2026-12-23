@@ -1,12 +1,25 @@
 // Passive response-only parser. Never inspect request headers or credentials.
 const KEY="cmcc.usage.snapshot.v1";
 const STATUS="cmcc.usage.last.v1";
-const CHECK="cmcc.usage.check.v2";
+const CHECK="cmcc.usage.check.v3";
 const DAY=86400000;
 function number(x){
   return (typeof x==="number"||typeof x==="string")&&/^-?\d{1,10}(?:\.\d{1,8})?$/.test(String(x).trim())?Number(x):null;
 }
 const classes={E:"无正文",L:"超过大小上限",B:"非文本或二进制",H:"网页或 XML",J:"JSON 格式不完整",T:"其他文本",S:"无可用对象"};
+function unwrap(s){
+  // Strict, single-value, ordinary text envelopes. Never run callbacks or scan
+  // arbitrary text for numbers. Ignore ambiguous forms and opaque payloads.
+  if(s.startsWith("{")||s.startsWith("[")||s.startsWith('"'))return s;
+  const form=/^(?:data|rspBody|result)=([^&]+)$/.exec(s);
+  if(form)s=form[1].trim();
+  if(/^%7b/i.test(s)&&/%7d$/i.test(s)){
+    try{s=decodeURIComponent(form?s.replace(/\+/g," "):s).trim()}catch(_){return s}
+  }
+  s=s.replace(/^(?:while\s*\(\s*1\s*\)|for\s*\(\s*;\s*;\s*\))\s*;\s*/,"");
+  const cb=/^(?:\/\*\*\/\s*)?[a-zA-Z_$][\w$]{0,99}(?:\.[a-zA-Z_$][\w$]{0,99}){0,3}\s*\(\s*(\{[\s\S]*\})\s*\)\s*;?$/.exec(s);
+  return cb?cb[1]:s;
+}
 function inspect(body){
   if(body==null)return {kind:"E"};
   if(typeof body!=="string"){
@@ -31,6 +44,7 @@ function inspect(body){
   if(!s)return {kind:"E"};
   if(s[0]==="<")return {kind:"H"};
   if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(s))return {kind:"B"};
+  s=unwrap(s);
   try{
     let value=JSON.parse(s);
     if(typeof value==="string"&&value.trim().startsWith("{"))value=JSON.parse(value.trim());
@@ -109,7 +123,7 @@ function diagnose(store,now,post){
   let d;
   try{d=JSON.parse(store.read(CHECK)||"null")}catch(_){}
   const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<300000;
-  const say=(code,msg)=>post("移动同步自检 v2",code,msg);
+  const say=(code,msg)=>post("移动同步自检 v3",code,msg);
   if(!d||!fresh(d.seen))return say("M0","最近 5 分钟没有匹配到页面响应。");
   if(fresh(d.failed))return say("M4","未能写入本机记录，请检查存储权限。");
   const fields=["id","balance","general","targeted"].map((k,i)=>fresh(d[k])?["号码","余额","通用","定向"][i]:"").filter(Boolean);
@@ -124,7 +138,7 @@ function diagnose(store,now,post){
 }
 function run(store,body,now,post,action){
   if(body===undefined&&action==="clear"){
-    for(const key of [KEY,STATUS,CHECK,"cmcc.usage.check.v1"])store.write(undefined,key);
+    for(const key of [KEY,STATUS,CHECK,"cmcc.usage.check.v1","cmcc.usage.check.v2"])store.write(undefined,key);
     const remains=[KEY,STATUS,CHECK].some(k=>store.read(k));
     post("移动同步",remains?"清除未完成":"已清除本机记录","仅处理本插件记录");return;
   }
