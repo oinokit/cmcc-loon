@@ -1,0 +1,11 @@
+const msg=require("./notify.js"), assert=require("node:assert/strict");
+const now=new Date(2026,0,2,8), a={suffix:"1234",fee:"0",flow:"4.5",stamp:"2026-01-02 07:00"};
+const test=(args)=>msg(args,now).join(" ");
+assert.match(test({}),/请打开/);
+assert.match(test(a),/低于 20/);
+assert.match(test(a),/低于 5/);
+assert.doesNotMatch(test({...a,stamp:"2026-01-01 08:00"}),/4.5 GB/);
+assert.doesNotMatch(test({...a,suffix:"13800000000"}),/13800000000/);
+assert.match(test({...a,stamp:"2026-01-02 09:00"}),/请打开/);
+assert.doesNotMatch(test({...a,fee:"20",flow:"5"}),/低于/);
+console.log("7 checks passed");

@@ -1,0 +1,11 @@
+#!name = 中国移动余量提醒（手动记录版）
+#!desc = 只显示上次手动记录，不会查询账户。默认每天 08:00 提醒。
+#!loon_version = 3.5.1(983)
+[Argument]
+schedule = input,"0 8 * * *",type=string,tag=通知时间,desc=每天早八点填 0 8 * * * 
+suffix = input,"-",type=string,tag=号码后四位,desc=可选
+stamp = input,"-",type=string,tag=记录时间,desc=格式 2026-01-15 08:30
+fee = input,"-",type=string,tag=余额（元）,desc=可填负数
+flow = input,"-",type=string,tag=剩余通用流量（GB）,desc=只填数字
+[Script]
+cron ${schedule} then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/notify.js", {${suffix}, ${stamp}, ${fee}, ${flow}}) with tag="移动余量提醒", timeout=10
