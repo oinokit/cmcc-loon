@@ -1,0 +1,14 @@
+#!name = 中国移动 · 随 App 更新（真机测试版）
+#!desc = 仅识别指定页面的可读 JSON。只存脱敏号码和余量，无法主动查询。需 HTTPS 解密，可能影响 App 联网。
+#!loon_version = 3.5.1(983)
+[Argument]
+testing = switch,false,type=boolean,tag=每分钟自检,desc=只发状态码和字段名，测完关闭
+schedule = input,"0 8 * * *",type=string,tag=每日提醒时间
+[Script]
+cron "* * * * *" then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/sync.js", "check") with enable=${testing}, tag="每分钟自检", timeout=5
+generic then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/sync.js", "check") with tag="检查最近同步", timeout=5
+generic then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/sync.js", "clear") with tag="清除本机记录", timeout=5
+response if ${url} ~= /^https:\/\/(?:client\.app\.coc|clientaccess)\.10086\.cn\/biz-orange\/(?:BN\/(?:payFeesQuery\/getPayFeesQueryInfo|userInformationService\/getUserInformation)|BH\/(?:newPlanRemainQry\/getNewPlanRemainQry|accoutQry\/getAccoutInfo)|DN\/(?:myPageNew\/getMyPageNew|multipleInterfaces\/aggregationData))\/?(?:\?.*)?$/i && ${response.status} == 200 then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/sync.js", {${testing}}) with requires_body=true, tag="移动余量本机同步", timeout=5
+cron ${schedule} then script("https://raw.githubusercontent.com/oinokit/cmcc-loon/main/sync.js") with tag="移动余量记录通知", timeout=10
+[Mitm]
+hostname = client.app.coc.10086.cn, clientaccess.10086.cn
