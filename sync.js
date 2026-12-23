@@ -1,26 +1,54 @@
 // Passive response-only parser. Never inspect request headers or credentials.
 const KEY="cmcc.usage.snapshot.v1";
 const STATUS="cmcc.usage.last.v1";
-const CHECK="cmcc.usage.check.v1";
+const CHECK="cmcc.usage.check.v2";
 const DAY=86400000;
 function number(x){
   return (typeof x==="number"||typeof x==="string")&&/^-?\d{1,10}(?:\.\d{1,8})?$/.test(String(x).trim())?Number(x):null;
 }
-function readJSON(body){
-  if(typeof body!=="string"||body.length>1500000)return null;
-  try{return JSON.parse(body.replace(/^\uFEFF/,""))}catch(_){return null}
+const classes={E:"无正文",L:"超过大小上限",B:"非文本或二进制",H:"网页或 XML",J:"JSON 格式不完整",T:"其他文本",S:"无可用对象"};
+function inspect(body){
+  if(body==null)return {kind:"E"};
+  if(typeof body!=="string"){
+    if(typeof ArrayBuffer!=="undefined"&&Object.prototype.toString.call(body)==="[object ArrayBuffer]")body=new Uint8Array(body);
+    if(Object.prototype.toString.call(body)!=="[object Uint8Array]")return {kind:"B"};
+    if(body.length>1500000)return {kind:"L"};
+    try{
+      if(typeof TextDecoder==="function")body=new TextDecoder("utf-8",{fatal:true}).decode(body);
+      else{
+        const chunks=[];
+        for(let i=0;i<body.length;i+=4096){
+          let s="";
+          for(let j=i;j<Math.min(i+4096,body.length);j++)s+="%"+body[j].toString(16).padStart(2,"0");
+          chunks.push(s);
+        }
+        body=decodeURIComponent(chunks.join(""));
+      }
+    }catch(_){return {kind:"B"}}
+  }
+  if(body.length>1500000)return {kind:"L"};
+  let s=body.trim().replace(/^\)\]\}',?\s*/,"").trim();
+  if(!s)return {kind:"E"};
+  if(s[0]==="<")return {kind:"H"};
+  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(s))return {kind:"B"};
+  try{
+    let value=JSON.parse(s);
+    if(typeof value==="string"&&value.trim().startsWith("{"))value=JSON.parse(value.trim());
+    if(!value||typeof value!=="object"||Array.isArray(value))return {kind:"S"};
+    return {value};
+  }catch(_){return {kind:s[0]==="{"||s[0]==="["?"J":"T"}}
 }
-function extract(body){
-  const r=readJSON(body);
+function extract(body){return parseRecord(inspect(body).value)}
+function parseRecord(r){
   if(!r||typeof r!=="object"||Array.isArray(r))return null;
   if(r.retCode!=null&&!/^(000000|0)$/.test(String(r.retCode)))return null;
   if(r.success===false||r.success==="false"||r.code!=null&&!/^(0|0000|000000|200)$/.test(String(r.code)))return null;
   const payload=r.rspBody!==undefined?r.rspBody:r.data!==undefined?r.data:r;
-  const b=typeof payload==="string"?readJSON(payload):payload;
+  const b=typeof payload==="string"?inspect(payload).value:payload;
   if(!b||typeof b!=="object"||Array.isArray(b))return null;
   const arr=b.accoutQryInfoHis, book=Array.isArray(arr)&&arr.length===1?arr[0]:null;
   if(Array.isArray(arr)&&arr.length>1)return null;
-  const plan=b.newPlanRemainQryRes||(b.planRemianFlowListRes?b:null);
+  const plan=b.newPlanRemainQryRes||(b.planRemianFlowListRes||b.planRemainFlowListRes?b:null);
   const ids=[];
   for(const obj of [b,b.userInfo,b.userInformation,book,plan]){
     if(!obj)continue;
@@ -81,17 +109,22 @@ function diagnose(store,now,post){
   let d;
   try{d=JSON.parse(store.read(CHECK)||"null")}catch(_){}
   const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<300000;
-  const say=(code,msg)=>post("移动同步自检",code,msg);
+  const say=(code,msg)=>post("移动同步自检 v2",code,msg);
   if(!d||!fresh(d.seen))return say("M0","最近 5 分钟没有匹配到页面响应。");
   if(fresh(d.failed))return say("M4","未能写入本机记录，请检查存储权限。");
   const fields=["id","balance","general","targeted"].map((k,i)=>fresh(d[k])?["号码","余额","通用","定向"][i]:"").filter(Boolean);
-  if(!fields.length)return fresh(d.json)?say("M2","收到 JSON，但未识别套餐字段。"):say("M1","收到响应，但未读到有效 JSON。");
+  if(!fields.length){
+    const kinds=Object.keys(classes).filter(k=>fresh(d[k]));
+    const desc=kinds.map(k=>classes[k]).join("、");
+    if(fresh(d.json))return say("M2","JSON 未识别到套餐字段。"+(desc?"另有 "+desc:""));
+    return say("M1-"+(kinds.join("+")||"U"),desc||"正文类型未知");
+  }
   const complete=fresh(d.combined);
   return say(complete?"M5":"M3", "最近 5 分钟识别到："+fields.join("、")+(complete?"。已同号汇总，请核对数值。":"。未形成完整的同号记录。"));
 }
 function run(store,body,now,post,action){
   if(body===undefined&&action==="clear"){
-    for(const key of [KEY,STATUS,CHECK])store.write(undefined,key);
+    for(const key of [KEY,STATUS,CHECK,"cmcc.usage.check.v1"])store.write(undefined,key);
     const remains=[KEY,STATUS,CHECK].some(k=>store.read(k));
     post("移动同步",remains?"清除未完成":"已清除本机记录","仅处理本插件记录");return;
   }
@@ -115,15 +148,17 @@ function run(store,body,now,post,action){
   let d={};
   try{const prev=JSON.parse(store.read(CHECK)||"null");
     if(prev&&prev.seen<=now&&now-prev.seen<300000){
-      for(const k of ["id","balance","general","targeted","json","failed"]){
+      for(const k of ["id","balance","general","targeted","json","failed",...Object.keys(classes)]){
         if(Number.isFinite(prev[k]))d[k]=prev[k];
       }
     }
   }catch(_){}
   d.seen=now;
-  const x=extract(body);
+  const parsed=inspect(body);
+  const x=parseRecord(parsed.value);
   if(!x){
-    if(readJSON(body))d.json=now;
+    if(parsed.value)d.json=now;
+    else d[parsed.kind]=now;
     if(old&&old.id&&["balance","general","targeted"].every(k=>old[k]&&old[k].at<=now&&now-old[k].at<300000))
       d.combined=Math.min(old.balance.at,old.general.at,old.targeted.at);
     store.write(JSON.stringify(d),CHECK);return;
